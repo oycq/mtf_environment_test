@@ -190,10 +190,17 @@ def _extract_cells_array(gray: np.ndarray) -> np.ndarray:
 # 斜率拟合: 梯形相对面积 vs 归一化位置
 # ---------------------------------------------------------------------------
 def _fit_slope(cells: np.ndarray, w: int, h: int) -> dict[str, Any]:
-    """返回横向 / 纵向斜率与散点数据。斜率 = 相对面积随归一化位置的一次拟合系数。"""
+    """返回横向 / 纵向斜率与散点数据。
+
+    斜率 = 相对面积随归一化位置的一次拟合系数，几何含义是梯形面积沿该方向
+    「近大远小」的程度：sx 量水平方向(左右是否一边大一边小)、sy 量垂直方向。
+    斜率≈0 表示面积处处相等(已对正)，斜率越大表示倾斜越厉害。
+    """
     if len(cells) < 2:
-        return dict(sx=0.0, sy=0.0, x=np.array([]), y=np.array([]),
-                    a=np.array([]), bx=1.0, by=1.0)
+        empty = np.array([])
+        return dict(sx=0.0, sy=0.0, x=empty, y=empty, a=empty,
+                    bx=1.0, by=1.0, xd=empty, yd=empty,
+                    sx_d=0.0, bx_d=1.0, sy_d=0.0, by_d=1.0)
     med = np.median(cells[:, 2])
     rel_all = cells[:, 2] / med
     keep = (rel_all > _REL_LO) & (rel_all < _REL_HI)
@@ -205,8 +212,20 @@ def _fit_slope(cells: np.ndarray, w: int, h: int) -> dict[str, Any]:
     a = c[:, 2] / np.median(c[:, 2])
     sx, bx = (np.polyfit(x, a, 1) if len(x) > 2 else (0.0, 1.0))
     sy, by = (np.polyfit(y, a, 1) if len(y) > 2 else (0.0, 1.0))
+    # 显示坐标：把位置统一成 0~1（0=左/上，1=右/下），仅用于画图，不影响指标 sx/sy。
+    # 同时把拟合线换算到该显示坐标系，保证线和散点一致。
+    s = (w + h) / 2.0
+    xd = c[:, 0] / w
+    yd = c[:, 1] / h
+    sx_d = sx * w / s
+    bx_d = bx - sx_d * 0.5
+    sy_d = sy * h / s
+    by_d = by - sy_d * 0.5
     return dict(sx=float(sx), sy=float(sy), x=x, y=y, a=a,
-                bx=float(bx), by=float(by))
+                bx=float(bx), by=float(by),
+                xd=xd, yd=yd,
+                sx_d=float(sx_d), bx_d=float(bx_d),
+                sy_d=float(sy_d), by_d=float(by_d))
 
 
 # ---------------------------------------------------------------------------
@@ -291,10 +310,10 @@ def _mk_item(name: str, status: str, measured: str, threshold: str, note: str = 
 
 # name -> (中文名, 单位, 数值格式)
 _METRIC_DISPLAY: dict[str, tuple[str, str, str]] = {
-    "slope_x":    ("水平斜率 |kx|", "",  "{:.3f}"),
-    "slope_y":    ("垂直斜率 |ky|", "",  "{:.3f}"),
-    "brightness": ("最亮梯形亮度",  "",  "{:.1f}"),
-    "n_cells":    ("有效梯形数",    "",  "{:.0f}"),
+    "slope_x":    ("水平近大远小 |kx|", "",  "{:.3f}"),
+    "slope_y":    ("垂直近大远小 |ky|", "",  "{:.3f}"),
+    "brightness": ("最亮梯形亮度",      "",  "{:.1f}"),
+    "n_cells":    ("有效梯形数",        "",  "{:.0f}"),
 }
 
 # metric -> thresholds.json 中的阈值键。水平/垂直斜率共用同一个 "slope" 阈值。
@@ -306,9 +325,9 @@ _METRIC_THRESHOLD_KEY: dict[str, str] = {
 }
 
 _SECTIONS_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("摆正判定(斜率)", ("slope_x", "slope_y")),
-    ("亮度检测",       ("brightness",)),
-    ("检测有效性",     ("n_cells",)),
+    ("摆正判定 (梯形面积近大远小)", ("slope_x", "slope_y")),
+    ("亮度检测",                   ("brightness",)),
+    ("检测有效性",                 ("n_cells",)),
 )
 
 
@@ -446,20 +465,41 @@ def _draw_annot(ax: Any, m: dict[str, Any], passed: bool, full_bleed: bool = Fal
             sp.set_visible(False)
 
 
-def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float, b: float,
-                  lab: str, thr: float, title: str) -> None:
+def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float,
+                  slope_d: float, b_d: float, lab: str, thr: float, title: str,
+                  near_far: tuple[str, str] = ("", "")) -> None:
+    """画「相对面积 vs 位置」散点 + 一次拟合线（位置用 0~1 显示坐标）。
+
+    斜率 = 面积随位置的线性变化率，即「一边大一边小」的程度，本质是在量
+    梯形面积沿该方向是否「近大远小」(透视前缩)：
+      · 斜率 ≈ 0  -> 各处面积一样大(拟合线≈水平) -> 该方向已对正；
+      · 斜率 ≠ 0  -> 面积一头大一头小 -> 相机相对标定板在该方向倾斜了。
+    ``slope`` 为指标斜率(归一化坐标，与阈值比较)，``slope_d/b_d`` 是换算到
+    0~1 显示坐标后的拟合线参数。``near_far`` 给出负端/正端名称(如 ("左","右"))。
+    """
+    neg_end, pos_end = near_far
     if t.size:
         ax.scatter(t, a, s=16, c="#2b7bba")
         if t.size > 2:
-            xx = np.linspace(t.min(), t.max(), 10)
+            xx = np.linspace(0.0, 1.0, 10)
             ok = abs(slope) < thr
-            ax.plot(xx, slope * xx + b, color=("#2e9e5b" if ok else "#d9534f"),
-                    lw=2.2, label=f"slope={slope:+.3f} ({'OK' if ok else 'FAIL'})")
+            # 斜率符号 -> 面积更大("近")的那一侧
+            if abs(slope) < 1e-6 or not (neg_end and pos_end):
+                trend = ""
+            else:
+                big = pos_end if slope > 0 else neg_end
+                trend = f"  {big}侧偏大(近)"
+            ax.plot(xx, slope_d * xx + b_d, color=("#2e9e5b" if ok else "#d9534f"),
+                    lw=2.2,
+                    label=f"斜率 k={slope:+.3f} ({'OK' if ok else 'FAIL'}){trend}")
             ax.legend(loc="upper right")
     ax.axhline(1.0, color="gray", ls="--", lw=0.8)
     ax.set_title(title, pad=6)
     ax.set_xlabel(lab, labelpad=3)
-    ax.set_ylabel("相对面积", labelpad=3)
+    ax.set_ylabel("相对面积 (面积/中位面积)", labelpad=3)
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.7, 1.3)
+    ax.set_xticks(np.linspace(0.0, 1.0, 6))
     ax.grid(alpha=0.3)
 
 
@@ -495,11 +535,15 @@ def _render_plots_column(m: dict[str, Any], slope_thr: float) -> np.ndarray:
                          dpi=_FIG_DPI)
         gs = fig.add_gridspec(2, 1)
         ax_h = fig.add_subplot(gs[0, 0])
-        _draw_scatter(ax_h, fit["x"], fit["a"], fit["sx"], fit["bx"],
-                      "水平位置 (左- / 右+)", slope_thr, "水平斜率")
+        _draw_scatter(ax_h, fit["xd"], fit["a"], fit["sx"], fit["sx_d"], fit["bx_d"],
+                      "水平位置 (0=左  →  1=右)", slope_thr,
+                      "水平方向，梯形面积是否近大远小",
+                      near_far=("左", "右"))
         ax_v = fig.add_subplot(gs[1, 0])
-        _draw_scatter(ax_v, fit["y"], fit["a"], fit["sy"], fit["by"],
-                      "垂直位置 (上- / 下+)", slope_thr, "垂直斜率")
+        _draw_scatter(ax_v, fit["yd"], fit["a"], fit["sy"], fit["sy_d"], fit["by_d"],
+                      "垂直位置 (0=上  →  1=下)", slope_thr,
+                      "垂直方向，梯形面积是否近大远小",
+                      near_far=("上", "下"))
         fig.tight_layout(pad=1.2, h_pad=1.8)
         rgb = _fig_to_rgb_image(fig)
         plt.close(fig)
@@ -685,12 +729,14 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
             所有 metric 同时落在阈值范围内（标定板摆正且曝光合适，可开始清晰度测试）。
         image : numpy.ndarray
             BGR 图像：左侧为原图(叠加梯形轮廓，洋红标出最亮梯形)，
-            右侧上下两张「相对面积 vs 位置」散点+斜率拟合(上=水平、下=垂直)，
+            右侧上下两张「相对面积 vs 位置」散点+斜率拟合
+            (上=水平方向是否近大远小、下=垂直方向是否近大远小)，
             最右为环境检测项目面板(摆正判定 / 亮度检测 / 检测有效性)。
         params : list[float]
             metric 数值，顺序固定为 ``METRIC_NAMES``：
             ``[slope_x, slope_y, brightness, n_cells]``。
             slope_x / slope_y 为「相对面积 vs 归一化位置」一次拟合斜率绝对值，
+            即梯形面积沿水平 / 垂直方向「近大远小」的程度(越大越没摆正)，
             两者共用同一斜率阈值；brightness = 最亮梯形内部平均灰度。
     """
     abs_path = image_path if os.path.isabs(image_path) else os.path.abspath(image_path)
