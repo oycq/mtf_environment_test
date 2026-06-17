@@ -310,8 +310,8 @@ def _mk_item(name: str, status: str, measured: str, threshold: str, note: str = 
 
 # name -> (中文名, 单位, 数值格式)
 _METRIC_DISPLAY: dict[str, tuple[str, str, str]] = {
-    "slope_x":    ("水平近大远小 |kx|", "",  "{:.3f}"),
-    "slope_y":    ("垂直近大远小 |ky|", "",  "{:.3f}"),
+    "slope_x":    ("水平左大右小 |kx|", "",  "{:.3f}"),
+    "slope_y":    ("垂直上大下小 |ky|", "",  "{:.3f}"),
     "brightness": ("最亮梯形亮度",      "",  "{:.1f}"),
     "n_cells":    ("有效梯形数",        "",  "{:.0f}"),
 }
@@ -325,7 +325,7 @@ _METRIC_THRESHOLD_KEY: dict[str, str] = {
 }
 
 _SECTIONS_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("摆正判定 (梯形面积近大远小)", ("slope_x", "slope_y")),
+    ("摆正判定 (梯形面积左大右小/上大下小)", ("slope_x", "slope_y")),
     ("亮度检测",                   ("brightness",)),
     ("检测有效性",                 ("n_cells",)),
 )
