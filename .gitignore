@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 生成的报告产物
+result/
+
+# 系统文件
+.DS_Store
+Thumbs.db
