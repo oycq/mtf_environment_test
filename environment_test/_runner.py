@@ -488,7 +488,7 @@ def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float,
                 trend = ""
             else:
                 big = pos_end if slope > 0 else neg_end
-                trend = f"  {big}侧偏大(近)"
+                trend = f"  {big}侧偏大"
             ax.plot(xx, slope_d * xx + b_d, color=("#2e9e5b" if ok else "#d9534f"),
                     lw=2.2,
                     label=f"斜率 k={slope:+.3f} ({'OK' if ok else 'FAIL'}){trend}")
@@ -537,12 +537,12 @@ def _render_plots_column(m: dict[str, Any], slope_thr: float) -> np.ndarray:
         ax_h = fig.add_subplot(gs[0, 0])
         _draw_scatter(ax_h, fit["xd"], fit["a"], fit["sx"], fit["sx_d"], fit["bx_d"],
                       "水平位置 (0=左  →  1=右)", slope_thr,
-                      "水平方向，梯形面积是否近大远小",
+                      "水平方向，梯形面积是否左大右小",
                       near_far=("左", "右"))
         ax_v = fig.add_subplot(gs[1, 0])
         _draw_scatter(ax_v, fit["yd"], fit["a"], fit["sy"], fit["sy_d"], fit["by_d"],
                       "垂直位置 (0=上  →  1=下)", slope_thr,
-                      "垂直方向，梯形面积是否近大远小",
+                      "垂直方向，梯形面积是否上大下小",
                       near_far=("上", "下"))
         fig.tight_layout(pad=1.2, h_pad=1.8)
         rgb = _fig_to_rgb_image(fig)
@@ -688,6 +688,8 @@ def _compose_combined_image(det_box: np.ndarray, plots: np.ndarray,
 
     header = np.zeros((_HEADER_HEIGHT, body.shape[1], 3), dtype=np.uint8)
     _put_text(header, title, (16, 33), (255, 255, 255), size=22, bold=True)
+    _put_text(header, "检测原理：梯形面积应该一致，相机越倾斜，梯形面积差异越大",
+              (body.shape[1] // 2, 32), (180, 200, 230), size=17, align="center")
     tag_color = _STATUS_COLORS["PASS" if passed else "FAIL"]
     _put_text(header, tag, (body.shape[1] - 16, 33), tag_color,
               size=22, bold=True, align="right")
