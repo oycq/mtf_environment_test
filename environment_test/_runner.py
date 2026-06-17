@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mtf_environment 包的核心实现。
+"""environment_test 包的核心实现。
 
 输入梯形标定板图像 -> 输出 (passed, image, params)：
   - passed : bool，所有 metric 是否同时落在阈值范围内（即标定板已摆正且曝光合适）
@@ -7,7 +7,7 @@
   - params : metric 数值列表，顺序见 ``METRIC_NAMES``
 
 算法移植自单文件版 report.py，并改造为：
-  · 阈值集中到 thresholds.json（slope < 0.3、最大梯形亮度 140~220）
+  · 阈值集中到 thresholds.json（slope < 0.3、最亮梯形亮度 140~220）
   · 统一对外接口 run_all_checks，返回 pass / 图片 / 数据
 """
 
@@ -54,7 +54,7 @@ _REL_HI = 1.7
 
 # 对外暴露的 metric 顺序（params 列表与此一致）
 METRIC_NAMES: tuple[str, ...] = (
-    "slope_x", "slope_y", "slope_max", "brightness", "n_cells",
+    "slope_x", "slope_y", "brightness", "n_cells",
 )
 
 
@@ -210,23 +210,31 @@ def _fit_slope(cells: np.ndarray, w: int, h: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 最大梯形亮度（曝光检测）
+# 最亮梯形亮度（曝光检测）
 # ---------------------------------------------------------------------------
-def _largest_cell_brightness(gray: np.ndarray, polys: list[dict[str, Any]]
-                             ) -> tuple[float, dict[str, Any] | None]:
-    """返回面积最大梯形内部的平均亮度(原图灰度)及该梯形。"""
-    if not polys:
-        return 0.0, None
-    c = max(polys, key=lambda cc: cc["area"])
+def _cell_mean_brightness(gray: np.ndarray, c: dict[str, Any]) -> float:
+    """单个梯形内部平均亮度(原图灰度)。略微腐蚀避开边缘过渡像素。"""
     mask = np.zeros(gray.shape, dtype=np.uint8)
     cv2.fillPoly(mask, [c["poly"].astype(np.int32)], 255)
-    # 略微腐蚀, 避开梯形边缘的过渡像素, 只取内部纯色区域。
-    mask = cv2.erode(mask, _ELL, iterations=1)
-    vals = gray[mask > 0]
+    eroded = cv2.erode(mask, _ELL, iterations=1)
+    vals = gray[eroded > 0]
     if vals.size == 0:
-        vals = gray[cv2.fillPoly(np.zeros(gray.shape, np.uint8),
-                                 [c["poly"].astype(np.int32)], 255) > 0]
-    return float(vals.mean()) if vals.size else 0.0, c
+        vals = gray[mask > 0]
+    return float(vals.mean()) if vals.size else 0.0
+
+
+def _brightest_cell_brightness(gray: np.ndarray, polys: list[dict[str, Any]]
+                               ) -> tuple[float, dict[str, Any] | None]:
+    """返回亮度最高梯形内部的平均亮度(原图灰度)及该梯形。"""
+    if not polys:
+        return 0.0, None
+    best_b = -1.0
+    best_c: dict[str, Any] | None = None
+    for c in polys:
+        b = _cell_mean_brightness(gray, c)
+        if b > best_b:
+            best_b, best_c = b, c
+    return (best_b if best_b >= 0 else 0.0), best_c
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +246,7 @@ def _analyze(path: str) -> dict[str, Any]:
     cells = _extract_cells_array(gray)
     polys = _extract_cells_polys(gray)
     fit = _fit_slope(cells, w, h)
-    brightness, bright_cell = _largest_cell_brightness(gray, polys)
+    brightness, bright_cell = _brightest_cell_brightness(gray, polys)
     return dict(
         path=path.replace("\\", "/"), shape=[h, w],
         slope_x=fit["sx"], slope_y=fit["sy"],
@@ -285,8 +293,7 @@ def _mk_item(name: str, status: str, measured: str, threshold: str, note: str = 
 _METRIC_DISPLAY: dict[str, tuple[str, str, str]] = {
     "slope_x":    ("水平斜率 |kx|", "",  "{:.3f}"),
     "slope_y":    ("垂直斜率 |ky|", "",  "{:.3f}"),
-    "slope_max":  ("最大斜率",      "",  "{:.3f}"),
-    "brightness": ("最大梯形亮度",  "",  "{:.1f}"),
+    "brightness": ("最亮梯形亮度",  "",  "{:.1f}"),
     "n_cells":    ("有效梯形数",    "",  "{:.0f}"),
 }
 
@@ -299,7 +306,7 @@ _METRIC_THRESHOLD_KEY: dict[str, str] = {
 }
 
 _SECTIONS_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("摆正判定(斜率)", ("slope_x", "slope_y", "slope_max")),
+    ("摆正判定(斜率)", ("slope_x", "slope_y")),
     ("亮度检测",       ("brightness",)),
     ("检测有效性",     ("n_cells",)),
 )
@@ -402,14 +409,14 @@ def _draw_annot(ax: Any, m: dict[str, Any], passed: bool, full_bleed: bool = Fal
                                 edgecolor=edge, lw=0.7, alpha=0.9))
         ax.text(c["cx"], c["cy"], f"{int(round(c['area']))}", color="#ffe000",
                 fontsize=fs, ha="center", va="center", fontweight="bold")
-    # 用洋红描出"最大梯形"(亮度检测对象)。
+    # 用洋红描出"最亮梯形"(亮度检测对象)。
     bc = m.get("bright_cell")
     if bc is not None:
         ax.add_patch(MplPolygon(bc["poly"], closed=True, fill=False,
                                 edgecolor="#ff2fb0", lw=1.6, alpha=0.95))
     if not full_bleed:
         tag = "摆正 OK" if passed else "没摆正/曝光异常"
-        ax.set_title(f"原图 + 梯形轮廓 (洋红=最大梯形)  ->  {tag}", pad=6)
+        ax.set_title(f"原图 + 梯形轮廓 (洋红=最亮梯形)  ->  {tag}", pad=6)
     ax.set_xlim(0, w); ax.set_ylim(h, 0)
     ax.set_xticks([]); ax.set_yticks([])
     if full_bleed:
@@ -655,17 +662,16 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
     ----
     tuple ``(passed, image, params)``:
         passed : bool
-            所有 metric 同时落在阈值范围内（标定板摆正且曝光合适，可开始 MTF 测试）。
+            所有 metric 同时落在阈值范围内（标定板摆正且曝光合适，可开始清晰度测试）。
         image : numpy.ndarray
-            BGR 图像：左侧为原图(叠加梯形轮廓，洋红标出最大梯形)，
+            BGR 图像：左侧为原图(叠加梯形轮廓，洋红标出最亮梯形)，
             右侧上下两张「相对面积 vs 位置」散点+斜率拟合(上=水平、下=垂直)，
             最右为环境检测项目面板(摆正判定 / 亮度检测 / 检测有效性)。
         params : list[float]
             metric 数值，顺序固定为 ``METRIC_NAMES``：
-            ``[slope_x, slope_y, slope_max, brightness, n_cells]``。
+            ``[slope_x, slope_y, brightness, n_cells]``。
             slope_x / slope_y 为「相对面积 vs 归一化位置」一次拟合斜率绝对值，
-            两者共用同一斜率阈值；slope_max = max(slope_x, slope_y)；
-            brightness = 面积最大梯形内部平均灰度。
+            两者共用同一斜率阈值；brightness = 最亮梯形内部平均灰度。
     """
     abs_path = image_path if os.path.isabs(image_path) else os.path.abspath(image_path)
     if not os.path.isfile(abs_path):
@@ -677,7 +683,6 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
     values: dict[str, float] = {
         "slope_x":    slope_x,
         "slope_y":    slope_y,
-        "slope_max":  max(slope_x, slope_y),
         "brightness": m["brightness"],
         "n_cells":    float(len(m["_cells"])),
     }
@@ -688,7 +693,7 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
     panel = _draw_test_panel(sections, overall_pass, _PANEL_WIDTH, _DET_BOX_H)
     det_box = _render_detection_box(m, overall_pass)
     plots = _render_plots_column(m, slope_thr)
-    title = f"MTF 环境摆正检测  |  {os.path.basename(abs_path)}"
+    title = f"环境检测  |  {os.path.basename(abs_path)}"
     image = _compose_combined_image(det_box, plots, panel, title, overall_pass)
 
     params: list[float] = [float(values[name]) for name in METRIC_NAMES]

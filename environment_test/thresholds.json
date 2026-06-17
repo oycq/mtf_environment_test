@@ -1,0 +1,5 @@
+{
+  "slope":      { "max": 0.3 },
+  "brightness": { "min": 130, "max": 210 },
+  "n_cells":    { "min": 30 }
+}
