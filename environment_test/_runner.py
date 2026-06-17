@@ -310,8 +310,8 @@ def _mk_item(name: str, status: str, measured: str, threshold: str, note: str = 
 
 # name -> (中文名, 单位, 数值格式)
 _METRIC_DISPLAY: dict[str, tuple[str, str, str]] = {
-    "slope_x":    ("水平左大右小 |kx|", "",  "{:.3f}"),
-    "slope_y":    ("垂直上大下小 |ky|", "",  "{:.3f}"),
+    "slope_x":    ("水平倾斜 k", "",  "{:.3f}"),
+    "slope_y":    ("垂直倾斜 k", "",  "{:.3f}"),
     "brightness": ("最亮梯形亮度",      "",  "{:.1f}"),
     "n_cells":    ("有效梯形数",        "",  "{:.0f}"),
 }
@@ -325,7 +325,7 @@ _METRIC_THRESHOLD_KEY: dict[str, str] = {
 }
 
 _SECTIONS_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("摆正判定 (梯形面积左大右小/上大下小)", ("slope_x", "slope_y")),
+    ("倾斜检测", ("slope_x", "slope_y")),
     ("亮度检测",                   ("brightness",)),
     ("检测有效性",                 ("n_cells",)),
 )
@@ -537,12 +537,12 @@ def _render_plots_column(m: dict[str, Any], slope_thr: float) -> np.ndarray:
         ax_h = fig.add_subplot(gs[0, 0])
         _draw_scatter(ax_h, fit["xd"], fit["a"], fit["sx"], fit["sx_d"], fit["bx_d"],
                       "水平位置 (0=左  →  1=右)", slope_thr,
-                      "水平方向，梯形面积是否左大右小",
+                      "水平方向梯形面积",
                       near_far=("左", "右"))
         ax_v = fig.add_subplot(gs[1, 0])
         _draw_scatter(ax_v, fit["yd"], fit["a"], fit["sy"], fit["sy_d"], fit["by_d"],
                       "垂直位置 (0=上  →  1=下)", slope_thr,
-                      "垂直方向，梯形面积是否上大下小",
+                      "垂直方向梯形面积",
                       near_far=("上", "下"))
         fig.tight_layout(pad=1.2, h_pad=1.8)
         rgb = _fig_to_rgb_image(fig)
