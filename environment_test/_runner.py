@@ -463,6 +463,11 @@ def _draw_annot(ax: Any, m: dict[str, Any], passed: bool, full_bleed: bool = Fal
         ax.set_aspect("auto")
         for sp in ax.spines.values():
             sp.set_visible(False)
+        # 注明：梯形里的黄色数字就是该梯形的面积。
+        ax.text(0.012, 0.985, "黄色数字 = 梯形面积",
+                transform=ax.transAxes, ha="left", va="top",
+                color="#ffe000", fontsize=12, fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.3", fc="#000000", ec="none", alpha=0.55))
 
 
 def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float,
