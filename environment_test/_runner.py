@@ -312,6 +312,26 @@ _SECTIONS_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def _build_status_tag(values: dict[str, float], overall_pass: bool) -> str:
+    """根据各指标是否超阈值，生成具体的状态文案（区分没摆正 / 曝光异常 / 梯形不足）。"""
+    if overall_pass:
+        return "已摆正，曝光正常"
+    reasons: list[str] = []
+    slope_cfg = _THRESHOLDS.get("slope")
+    if slope_cfg is not None and not (
+        _metric_in_range(values["slope_x"], slope_cfg)[0]
+        and _metric_in_range(values["slope_y"], slope_cfg)[0]
+    ):
+        reasons.append("没摆正")
+    bright_cfg = _THRESHOLDS.get("brightness")
+    if bright_cfg is not None and not _metric_in_range(values["brightness"], bright_cfg)[0]:
+        reasons.append("曝光异常")
+    cells_cfg = _THRESHOLDS.get("n_cells")
+    if cells_cfg is not None and not _metric_in_range(values["n_cells"], cells_cfg)[0]:
+        reasons.append("梯形不足")
+    return " / ".join(reasons) if reasons else "检测异常"
+
+
 def _build_sections(values: dict[str, float]) -> tuple[list[tuple[str, list[dict[str, str]]]], bool]:
     sections: list[tuple[str, list[dict[str, str]]]] = []
     overall_pass = True
@@ -614,7 +634,8 @@ def _draw_test_panel(sections: list[tuple[str, list[dict[str, str]]]],
 # 拼接：[检测框 | 散点列 | 面板] 等高拼接，顶部加标题栏（全部原生像素，无 resize）
 # ---------------------------------------------------------------------------
 def _compose_combined_image(det_box: np.ndarray, plots: np.ndarray,
-                            panel: np.ndarray, title: str, passed: bool) -> np.ndarray:
+                            panel: np.ndarray, title: str, passed: bool,
+                            tag: str) -> np.ndarray:
     det_box = _fit_exact(det_box, _DET_BOX_H, _DET_BOX_W, fill=0)
     plots = _fit_exact(plots, _DET_BOX_H, _PLOT_W, fill=255)
     panel = _fit_exact(panel, _DET_BOX_H, _PANEL_WIDTH, fill=24)
@@ -623,7 +644,6 @@ def _compose_combined_image(det_box: np.ndarray, plots: np.ndarray,
 
     header = np.zeros((_HEADER_HEIGHT, body.shape[1], 3), dtype=np.uint8)
     _put_text(header, title, (16, 33), (255, 255, 255), size=22, bold=True)
-    tag = "摆正 OK" if passed else "没摆正 / 曝光异常"
     tag_color = _STATUS_COLORS["PASS" if passed else "FAIL"]
     _put_text(header, tag, (body.shape[1] - 16, 33), tag_color,
               size=22, bold=True, align="right")
@@ -688,13 +708,14 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
     }
 
     sections, overall_pass = _build_sections(values)
+    status_tag = _build_status_tag(values, overall_pass)
 
     slope_thr = float(_THRESHOLDS.get("slope", {}).get("max", 0.3))
     panel = _draw_test_panel(sections, overall_pass, _PANEL_WIDTH, _DET_BOX_H)
     det_box = _render_detection_box(m, overall_pass)
     plots = _render_plots_column(m, slope_thr)
     title = f"环境检测  |  {os.path.basename(abs_path)}"
-    image = _compose_combined_image(det_box, plots, panel, title, overall_pass)
+    image = _compose_combined_image(det_box, plots, panel, title, overall_pass, status_tag)
 
     params: list[float] = [float(values[name]) for name in METRIC_NAMES]
     return bool(overall_pass), image, params
