@@ -330,22 +330,25 @@ def _build_sections(values: dict[str, float]) -> tuple[list[tuple[str, list[dict
 
 
 # ---------------------------------------------------------------------------
-# 版面：黄金比例分割，原生像素绘制（不缩放）。
-#   总宽 1600 -> 整体取黄金矩形 1600 x round(1600/φ)。
-#   横向: 左视觉区(主) : 右面板(次) = φ : 1。
-#   左视觉区内部: 原图(主) : 两张散点(次) = φ : 1。
-#   所有 cv2 / matplotlib 都直接按目标像素绘制，无任何 resize。
+# 版面：从左到右 [检测框 | 两张散点 | 产测面板]，顶部一条标题栏。
+#   · 检测框固定 4:3、高 800，原图按高度撑满、宽度不足处用黑边补齐。
+#   · 散点列与检测框等高(800)，上下各一张图。
+#   · 右侧产测面板同样等高。
+#   所有 cv2 / matplotlib 都直接按目标像素绘制，仅做拼接 / 黑边，无 resize 缩放。
 # ---------------------------------------------------------------------------
 PHI = 1.6180339887498949
 
-_OUTPUT_WIDTH = 1600
-_OUTPUT_HEIGHT = int(round(_OUTPUT_WIDTH / PHI))               # 989, 整体黄金矩形
-_HEADER_HEIGHT = 46
-_PANEL_SEP_WIDTH = 2
-_LEFT_WIDTH = int(round(_OUTPUT_WIDTH / PHI))                  # 989, 左视觉区(主)
-_PANEL_WIDTH = _OUTPUT_WIDTH - _LEFT_WIDTH - _PANEL_SEP_WIDTH  # 609, 右面板(次)
-_LEFT_BODY_H = _OUTPUT_HEIGHT - _HEADER_HEIGHT                 # 943, 左 figure 像素高
 _FIG_DPI = 100
+_HEADER_HEIGHT = 48
+_SEP_WIDTH = 2
+
+_DET_BOX_H = 800                                  # 检测框高度
+_DET_BOX_W = int(round(_DET_BOX_H * 4 / 3))       # 1067, 4:3 检测框宽度
+_PLOT_W = 440                                     # 散点列宽度(上下两张)
+_PANEL_WIDTH = 520                                # 右侧产测面板宽度
+
+_OUTPUT_HEIGHT = _HEADER_HEIGHT + _DET_BOX_H
+_OUTPUT_WIDTH = _DET_BOX_W + _PLOT_W + _PANEL_WIDTH + 2 * _SEP_WIDTH
 
 
 # ---------------------------------------------------------------------------
@@ -377,12 +380,15 @@ def _fig_to_rgb_image(fig: Any) -> np.ndarray:
     return np.asarray(buf[:, :, :3], dtype=np.uint8)
 
 
-def _draw_annot(ax: Any, m: dict[str, Any], passed: bool) -> None:
+def _draw_annot(ax: Any, m: dict[str, Any], passed: bool, full_bleed: bool = False,
+                disp_scale: float = 1.0) -> None:
     gray = m["_gray"]; h, w = gray.shape
     polys = m["_cellpolys"]
     areas = np.array([c["area"] for c in polys]) if polys else np.array([1.0])
     side = float(np.sqrt(np.median(areas)))
-    fs = float(np.clip(side * 0.16, 4.0, 9.0))
+    # 字号按"最终显示出来的梯形大小"(side*disp_scale)算，
+    # 这样不同分辨率的图缩放进检测框后，梯形里的字看起来一样大。
+    fs = float(np.clip(side * disp_scale * 0.208, 8.0, 22.0))
     ax.imshow(gray, cmap="gray", interpolation="nearest")
     cx, cy = m["img_center"]
     ax.axhline(cy, color="#ff5555", lw=0.6, alpha=0.6)
@@ -401,10 +407,16 @@ def _draw_annot(ax: Any, m: dict[str, Any], passed: bool) -> None:
     if bc is not None:
         ax.add_patch(MplPolygon(bc["poly"], closed=True, fill=False,
                                 edgecolor="#ff2fb0", lw=1.6, alpha=0.95))
-    tag = "摆正 OK" if passed else "没摆正/曝光异常"
-    ax.set_title(f"原图 + 梯形轮廓 (洋红=最大梯形)  ->  {tag}", pad=6)
+    if not full_bleed:
+        tag = "摆正 OK" if passed else "没摆正/曝光异常"
+        ax.set_title(f"原图 + 梯形轮廓 (洋红=最大梯形)  ->  {tag}", pad=6)
     ax.set_xlim(0, w); ax.set_ylim(h, 0)
     ax.set_xticks([]); ax.set_yticks([])
+    if full_bleed:
+        # 撑满整个坐标轴（figsize 已按图像比例设置，不会变形）。
+        ax.set_aspect("auto")
+        for sp in ax.spines.values():
+            sp.set_visible(False)
 
 
 def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float, b: float,
@@ -424,26 +436,46 @@ def _draw_scatter(ax: Any, t: np.ndarray, a: np.ndarray, slope: float, b: float,
     ax.grid(alpha=0.3)
 
 
-def _render_visual_left(m: dict[str, Any], passed: bool, slope_thr: float) -> np.ndarray:
-    """原生像素绘制: figsize × dpi = (_LEFT_WIDTH, _LEFT_BODY_H)，无任何缩放。"""
-    fit = m["_fit"]
+def _render_detection_box(m: dict[str, Any], passed: bool) -> np.ndarray:
+    """渲染原图 + 梯形标注，按高度撑满 4:3 检测框，多余宽度用黑边补齐。"""
+    gray = m["_gray"]; h, w = gray.shape
+    # "contain" 适配：在框内最大化保留比例。常见 4:3 原图会正好撑满高度。
+    scale = min(_DET_BOX_W / float(w), _DET_BOX_H / float(h))
+    iw = max(1, int(round(w * scale)))
+    ih = max(1, int(round(h * scale)))
     with plt.rc_context(_PLOT_RC):
-        fig = plt.figure(figsize=(_LEFT_WIDTH / _FIG_DPI, _LEFT_BODY_H / _FIG_DPI),
-                         dpi=_FIG_DPI)
-        # 横向黄金分割: 原图(主) : 散点(次) = φ : 1。
-        gs = fig.add_gridspec(2, 2, width_ratios=[PHI, 1.0])
-        ax_img = fig.add_subplot(gs[:, 0]); _draw_annot(ax_img, m, passed)
-        ax_h = fig.add_subplot(gs[0, 1])
-        _draw_scatter(ax_h, fit["x"], fit["a"], fit["sx"], fit["bx"],
-                      "水平位置 (左- / 右+)", slope_thr, "水平斜率")
-        ax_v = fig.add_subplot(gs[1, 1])
-        _draw_scatter(ax_v, fit["y"], fit["a"], fit["sy"], fit["by"],
-                      "垂直位置 (上- / 下+)", slope_thr, "垂直斜率")
-
-        fig.tight_layout(pad=1.0, w_pad=1.0, h_pad=1.2)
+        fig = plt.figure(figsize=(iw / _FIG_DPI, ih / _FIG_DPI), dpi=_FIG_DPI)
+        ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+        _draw_annot(ax, m, passed, full_bleed=True, disp_scale=scale)
         rgb = _fig_to_rgb_image(fig)
         plt.close(fig)
+    img = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
+    box = np.zeros((_DET_BOX_H, _DET_BOX_W, 3), dtype=np.uint8)
+    ih, iw = img.shape[:2]
+    ih, iw = min(ih, _DET_BOX_H), min(iw, _DET_BOX_W)
+    y0 = (_DET_BOX_H - ih) // 2
+    x0 = (_DET_BOX_W - iw) // 2
+    box[y0:y0 + ih, x0:x0 + iw] = img[:ih, :iw]
+    return box
+
+
+def _render_plots_column(m: dict[str, Any], slope_thr: float) -> np.ndarray:
+    """上下两张散点图，整列与检测框等高 (_DET_BOX_H)。"""
+    fit = m["_fit"]
+    with plt.rc_context(_PLOT_RC):
+        fig = plt.figure(figsize=(_PLOT_W / _FIG_DPI, _DET_BOX_H / _FIG_DPI),
+                         dpi=_FIG_DPI)
+        gs = fig.add_gridspec(2, 1)
+        ax_h = fig.add_subplot(gs[0, 0])
+        _draw_scatter(ax_h, fit["x"], fit["a"], fit["sx"], fit["bx"],
+                      "水平位置 (左- / 右+)", slope_thr, "水平斜率")
+        ax_v = fig.add_subplot(gs[1, 0])
+        _draw_scatter(ax_v, fit["y"], fit["a"], fit["sy"], fit["by"],
+                      "垂直位置 (上- / 下+)", slope_thr, "垂直斜率")
+        fig.tight_layout(pad=1.2, h_pad=1.8)
+        rgb = _fig_to_rgb_image(fig)
+        plt.close(fig)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
@@ -572,29 +604,40 @@ def _draw_test_panel(sections: list[tuple[str, list[dict[str, str]]]],
 
 
 # ---------------------------------------------------------------------------
-# 拼接：左 visual + 右 panel（全部原生像素，仅做拼接，无 resize）
+# 拼接：[检测框 | 散点列 | 面板] 等高拼接，顶部加标题栏（全部原生像素，无 resize）
 # ---------------------------------------------------------------------------
-def _compose_combined_image(visual_left_bgr: np.ndarray, panel: np.ndarray,
-                            title: str) -> np.ndarray:
-    header = np.zeros((_HEADER_HEIGHT, _LEFT_WIDTH, 3), dtype=np.uint8)
-    _put_text(header, title, (14, 32), (255, 255, 255), size=22, bold=True)
-    # 左侧 = header + figure，应当恰好等于 _OUTPUT_HEIGHT；做一次性裁/补对齐高度。
-    left = np.vstack([header, visual_left_bgr])
-    left = _fit_height(left, _OUTPUT_HEIGHT, fill=0)
-    panel = _fit_height(panel, _OUTPUT_HEIGHT, fill=24)
-    sep = np.full((_OUTPUT_HEIGHT, _PANEL_SEP_WIDTH, 3), 70, dtype=np.uint8)
-    return np.hstack([left, sep, panel])
+def _compose_combined_image(det_box: np.ndarray, plots: np.ndarray,
+                            panel: np.ndarray, title: str, passed: bool) -> np.ndarray:
+    det_box = _fit_exact(det_box, _DET_BOX_H, _DET_BOX_W, fill=0)
+    plots = _fit_exact(plots, _DET_BOX_H, _PLOT_W, fill=255)
+    panel = _fit_exact(panel, _DET_BOX_H, _PANEL_WIDTH, fill=24)
+    sep = np.full((_DET_BOX_H, _SEP_WIDTH, 3), 70, dtype=np.uint8)
+    body = np.hstack([det_box, sep, plots, sep, panel])
+
+    header = np.zeros((_HEADER_HEIGHT, body.shape[1], 3), dtype=np.uint8)
+    _put_text(header, title, (16, 33), (255, 255, 255), size=22, bold=True)
+    tag = "摆正 OK" if passed else "没摆正 / 曝光异常"
+    tag_color = _STATUS_COLORS["PASS" if passed else "FAIL"]
+    _put_text(header, tag, (body.shape[1] - 16, 33), tag_color,
+              size=22, bold=True, align="right")
+    cv2.line(header, (0, _HEADER_HEIGHT - 1), (body.shape[1], _HEADER_HEIGHT - 1),
+             (70, 70, 70), 1)
+    return np.vstack([header, body])
 
 
-def _fit_height(img: np.ndarray, h: int, fill: int) -> np.ndarray:
-    """把图像高度对齐到 h：多了裁掉、少了补底色。仅整数像素增删，不缩放。"""
-    cur = img.shape[0]
-    if cur == h:
-        return img
-    if cur > h:
-        return img[:h]
-    pad = np.full((h - cur, img.shape[1], 3), fill, dtype=np.uint8)
-    return np.vstack([img, pad])
+def _fit_exact(img: np.ndarray, h: int, w: int, fill: int) -> np.ndarray:
+    """把图像精确对齐到 (h, w)：多了裁掉、少了补底色。仅整数像素增删，不缩放。"""
+    ih, iw = img.shape[:2]
+    if ih > h:
+        img = img[:h]
+    elif ih < h:
+        img = np.vstack([img, np.full((h - ih, iw, 3), fill, dtype=np.uint8)])
+    ih, iw = img.shape[:2]
+    if iw > w:
+        img = img[:, :w]
+    elif iw < w:
+        img = np.hstack([img, np.full((ih, w - iw, 3), fill, dtype=np.uint8)])
+    return img
 
 
 # ---------------------------------------------------------------------------
@@ -642,10 +685,11 @@ def run_all_checks(image_path: str) -> tuple[bool, np.ndarray, list[float]]:
     sections, overall_pass = _build_sections(values)
 
     slope_thr = float(_THRESHOLDS.get("slope", {}).get("max", 0.3))
-    panel = _draw_test_panel(sections, overall_pass, _PANEL_WIDTH, _OUTPUT_HEIGHT)
-    visual_left = _render_visual_left(m, overall_pass, slope_thr)
+    panel = _draw_test_panel(sections, overall_pass, _PANEL_WIDTH, _DET_BOX_H)
+    det_box = _render_detection_box(m, overall_pass)
+    plots = _render_plots_column(m, slope_thr)
     title = f"MTF 环境摆正检测  |  {os.path.basename(abs_path)}"
-    image = _compose_combined_image(visual_left, panel, title)
+    image = _compose_combined_image(det_box, plots, panel, title, overall_pass)
 
     params: list[float] = [float(values[name]) for name in METRIC_NAMES]
     return bool(overall_pass), image, params
